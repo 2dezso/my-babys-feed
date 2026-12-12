@@ -29,11 +29,11 @@ service cloud.firestore {
       allow read: if isMember(code);
     }
 
-    // The diary itself (feeds, poos, profile, bottle, milestones, feedback, and the deletion marker above) is members
+    // The diary itself (feeds, poos, sleeps, profile, bottle, milestones, feedback, and the deletion marker above) is members
     // only. The collections are named, so a new one is closed to phones until it is added here on purpose.
     match /households/{code}/{coll}/{document=**} {
       allow read, write: if isMember(code)
-        && coll in ['feeds', 'poos', 'profile', 'bottle', 'milestones', 'feedback', 'tombstone'];
+        && coll in ['feeds', 'poos', 'sleeps', 'profile', 'bottle', 'milestones', 'feedback', 'tombstone'];
     }
   }
 }

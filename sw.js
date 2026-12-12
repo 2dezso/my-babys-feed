@@ -1,11 +1,11 @@
-const CACHE_NAME = 'baby-feed-v188';
+const CACHE_NAME = 'baby-feed-v190';
 const SHELL_FILES = [
   './index.html',
-  './style.css?v=188',
-  './app.js?v=188',
-  './patterns.js?v=188',
-  './manifest.json?v=188',
-  './fonts/nunito.css?v=188',
+  './style.css?v=190',
+  './app.js?v=190',
+  './patterns.js?v=190',
+  './manifest.json?v=190',
+  './fonts/nunito.css?v=190',
   './fonts/nunito-latin.woff2',
   './fonts/nunito-latin-ext.woff2',
   './fonts/nunito-vietnamese.woff2',

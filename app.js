@@ -1,5 +1,5 @@
 import { firebaseConfig } from './firebase-config.js';
-import { analyse } from './patterns.js?v=188';
+import { analyse } from './patterns.js?v=190';
 import { initializeApp } from './vendor/firebase-app.js';
 import { getAuth, initializeAuth, browserLocalPersistence, signInAnonymously } from './vendor/firebase-auth.js';
 import {
@@ -142,6 +142,7 @@ const statMomentsEl = document.getElementById('stat-moments');
 const shareCodeRowEl = document.getElementById('share-code-row');
 const settingsScreen = document.getElementById('settings-screen');
 const pooScreen = document.getElementById('poo-screen');
+const sleepScreen = document.getElementById('sleep-screen');
 const joinForm = document.getElementById('join-form');
 const joinCodeInput = document.getElementById('join-code');
 const setupError = document.getElementById('setup-error');
@@ -265,6 +266,7 @@ const milestoneDelete = document.getElementById('milestone-delete');
 const sinceLastPooEl = document.getElementById('since-last-poo');
 const lastPooDetailEl = document.getElementById('last-poo-detail');
 const pooDateEl = document.getElementById('poo-header-date');
+const sleepDateEl = document.getElementById('sleep-header-date');
 const pooTodayCountEl = document.getElementById('poo-today-count');
 const pooAvgGapEl = document.getElementById('poo-avg-gap');
 const pooWeekCols = document.getElementById('poo-week-cols');
@@ -289,6 +291,17 @@ let selectedIntervalHours = 3;
 let intervalOverridden = false;
 let latestFeeds = [];
 let latestPoos = [];
+// Sleep (see the Sleep section): off until a household switches it on in Settings.
+let trackSleep = false;
+let nightFrom = 19;
+let latestSleeps = [];
+let windowSleeps = [];
+let olderSleep = [];
+let sleepsLoaded = false;
+let sleepsListening = false;
+let sleepsBlocked = false;
+let editingSleepId = null;
+let currentSleepRange = '7d';
 let currentRange = '7d';
 let chartGroup = 'week';
 let chartSelectedStart = null;
@@ -416,9 +429,10 @@ const SCREENS = {
   profile: profileScreen,
   settings: settingsScreen,
   poo: pooScreen,
+  sleep: sleepScreen,
 };
 
-const TAB_SECTION = { feed: 's-feed', home: 's-feed', poo: 's-nappy', milestones: 's-mile', trends: 's-trend' };
+const TAB_SECTION = { feed: 's-feed', home: 's-feed', poo: 's-nappy', sleep: 's-sleep', milestones: 's-mile', trends: 's-trend' };
 
 function showScreen(name) {
   if (!(name in SCREENS)) name = 'feed';
@@ -433,6 +447,7 @@ function showScreen(name) {
   document.documentElement.classList.toggle('on-home', name === 'home');
   if (name === 'profile') { scrollBottleBrandWheelTo(selectedBottleBrand); refreshProfileCounts(); }
   if (name === 'poo') ensurePoosListener();
+  if (name === 'sleep') ensureSleepListener();
   if (name === 'settings') shareCodeRowEl.textContent = getHouseholdCode() || '';
   window.scrollTo(0, 0);
 }
@@ -586,6 +601,9 @@ function listenToProfile(code) {
     gapFrom = newGapFrom;
     drawGapChoice();
     if (gapChanged) refreshGap();
+    trackSleep = data.trackSleep === true;
+    nightFrom = [18, 19, 20].includes(data.nightFrom) ? data.nightFrom : 19;
+    applySleepMode();
     applyBottleBrand();
     if (!profileScreen.hidden) scrollBottleBrandWheelTo(selectedBottleBrand);
     profileTileLabel.textContent = firstName ? `${firstName}’s profile` : 'Profile';
@@ -1187,9 +1205,352 @@ function renderHeaderDate() {
   const label = new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
   appDateEl.textContent = label;
   pooDateEl.textContent = label;
+  sleepDateEl.textContent = label;
   homeDateEl.textContent = label;
 }
 
+
+// --- Sleep ---
+// Off until a household turns it on in Settings (profile.trackSleep). A sleep is { timestamp: fell asleep, endedAt: woke up }
+// and one with no endedAt is still going. Like feeds and poos, the list follows the last 28 days (plus the one before), and
+// it is only read once the Sleep page is opened. Nothing here is a target: "usually" is only what the last two weeks looked like.
+function sleepsCollection(code) {
+  return collection(db, 'households', code, 'sleeps');
+}
+const sleepHeroEl = document.getElementById('sleep-hero');
+const sleepLabelEl = document.getElementById('sleep-label');
+const sleepNumEl = document.getElementById('sleep-n');
+const sleepDetailEl = document.getElementById('sleep-detail');
+const sleepUsualBox = document.getElementById('sleep-usual-box');
+const sleepUsualLabel = document.getElementById('sleep-usual-label');
+const sleepUsualEl = document.getElementById('sleep-usual');
+const sleepPillEl = document.getElementById('sleep-pill');
+const sleepLineEl = document.getElementById('sleep-line');
+const sleepCalmEl = document.getElementById('sleep-calm');
+const sleepToggleBtn = document.getElementById('btn-sleep-toggle');
+const sleepToggleTitle = document.getElementById('sleep-toggle-title');
+const sleepToggleSub = document.getElementById('sleep-toggle-sub');
+const sleepHistoryList = document.getElementById('sleep-history-list');
+const sleepHistoryEmpty = document.getElementById('sleep-history-empty');
+const sleepHistoryRange = document.getElementById('sleep-history-range');
+const sleepModal = document.getElementById('sleep-modal');
+const sleepModalTitle = document.getElementById('sleep-modal-title');
+const sleepStartInput = document.getElementById('sleep-start');
+const sleepEndInput = document.getElementById('sleep-end');
+const sleepLenEl = document.getElementById('sleep-len');
+const sleepConfirm = document.getElementById('sleep-confirm');
+const sleepDeleteBtn = document.getElementById('sleep-delete');
+const SLEEP_DOTS = '<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+
+function ensureSleepListener() {
+  const code = getHouseholdCode();
+  if (!code || sleepsListening) return;
+  sleepsListening = true;
+  listenToSleeps(code);
+}
+function setSleeps() {
+  const seen = new Set(windowSleeps.map(s => s.id));
+  latestSleeps = [...windowSleeps, ...olderSleep.filter(s => !seen.has(s.id))].sort((a, b) => b.timestamp - a.timestamp);
+  renderSleep();
+}
+function handleSleepError(err) {
+  // Normally this means the server rules do not list the sleeps collection yet. It must not disturb the rest of the app.
+  diag(`sleep list stopped: ${(err && (err.code || err.message)) || 'unknown'}`);
+  sleepsBlocked = true;
+  sleepsLoaded = true;
+  setSleeps();
+}
+function listenToSleeps(code) {
+  const cutoff = startOfToday() - FEED_WINDOW_DAYS * 86400000;
+  onSnapshot(query(sleepsCollection(code), where('timestamp', '>=', cutoff), orderBy('timestamp', 'desc')), (snapshot) => {
+    windowSleeps = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+    sleepsLoaded = true;
+    sleepsBlocked = false;
+    setSleeps();
+  }, handleSleepError);
+  onSnapshot(query(sleepsCollection(code), where('timestamp', '<', cutoff), orderBy('timestamp', 'desc'), limit(1)), (snapshot) => {
+    olderSleep = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+    setSleeps();
+  }, handleSleepError);
+}
+
+// A sleep that starts at or after the night time, or in the small hours, is night sleep; the rest are naps.
+function isNightSleep(ts) {
+  const h = new Date(ts).getHours();
+  return h >= nightFrom || h < 5;
+}
+function medianMs(list) {
+  const sorted = [...list].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+function roundToFive(ms) {
+  return Math.max(1, Math.round(ms / 300000)) * 300000;
+}
+// How long they are usually awake before a nap, from the last two weeks. Nothing is said until there are three to go on.
+function usualAwakeMs() {
+  const since = Date.now() - 14 * 86400000;
+  const windows = [];
+  for (let i = 0; i < latestSleeps.length - 1; i++) {
+    const next = latestSleeps[i];
+    const prev = latestSleeps[i + 1];
+    if (prev.endedAt == null || next.timestamp < since || isNightSleep(next.timestamp)) continue;
+    const w = next.timestamp - prev.endedAt;
+    if (w >= 15 * 60000 && w <= 6 * 3600000) windows.push(w);
+  }
+  return windows.length >= 3 ? roundToFive(medianMs(windows)) : null;
+}
+function usualSleepMs(night) {
+  const since = Date.now() - 14 * 86400000;
+  const lengths = latestSleeps
+    .filter(s => s.endedAt != null && s.timestamp >= since && isNightSleep(s.timestamp) === night && s.endedAt > s.timestamp)
+    .map(s => s.endedAt - s.timestamp);
+  return lengths.length >= 3 ? roundToFive(medianMs(lengths)) : null;
+}
+
+function renderSleep() {
+  renderSleepHero();
+  renderSleepHistory();
+}
+function renderSleepHero() {
+  const last = latestSleeps[0];
+  const now = Date.now();
+  sleepNumEl.classList.remove('is-empty');
+  sleepUsualBox.hidden = true;
+  sleepPillEl.hidden = true;
+  sleepPillEl.classList.remove('late');
+  sleepLineEl.hidden = true;
+  sleepCalmEl.hidden = true;
+  const asleep = !!last && last.endedAt == null;
+  sleepToggleTitle.textContent = asleep ? 'Woke up' : 'Asleep';
+  sleepToggleSub.textContent = asleep ? 'Tap when they wake' : 'Tap as they drift off';
+  if (!sleepsLoaded) {
+    sleepLabelEl.textContent = 'Sleep';
+    sleepNumEl.textContent = '—';
+    sleepDetailEl.textContent = '';
+    return;
+  }
+  if (!last) {
+    sleepLabelEl.textContent = profileFirstName ? `Ready for ${profileFirstName}’s first sleep` : 'Ready for the first sleep';
+    sleepNumEl.textContent = 'No sleeps yet';
+    sleepNumEl.classList.add('is-empty');
+    sleepDetailEl.textContent = sleepsBlocked ? 'Sleep is not switched on at the server yet.' : '';
+    return;
+  }
+  if (asleep) {
+    const night = isNightSleep(last.timestamp);
+    sleepLabelEl.innerHTML = `Asleep${SLEEP_DOTS}`;
+    sleepNumEl.textContent = now - last.timestamp < 60000 ? 'Just now' : durationString(now - last.timestamp);
+    sleepDetailEl.textContent = `Since ${formatClock(last.timestamp)} · ${night ? 'the night' : 'a nap'}`;
+    const usual = usualSleepMs(night);
+    if (usual) {
+      sleepUsualLabel.textContent = night ? 'Nights usually last' : 'Naps usually last';
+      sleepUsualEl.textContent = `about ${durationString(usual)}`;
+      sleepUsualBox.hidden = false;
+      sleepCalmEl.textContent = 'Every baby is different. This is only what has been usual.';
+      sleepCalmEl.hidden = false;
+    }
+    return;
+  }
+  const woke = last.endedAt;
+  sleepLabelEl.textContent = 'Awake for';
+  sleepNumEl.textContent = now - woke < 60000 ? 'Just now' : durationString(now - woke);
+  sleepDetailEl.textContent = `Woke at ${formatClock(woke)} · slept ${durationString(woke - last.timestamp)}`;
+  const usual = usualAwakeMs();
+  if (usual) {
+    const due = woke + usual;
+    sleepUsualLabel.textContent = 'Usually awake about';
+    sleepUsualEl.textContent = durationString(usual);
+    sleepPillEl.textContent = `around ${formatClock(due)}`;
+    sleepPillEl.classList.toggle('late', now > due);
+    sleepPillEl.hidden = false;
+    sleepUsualBox.hidden = false;
+    sleepLineEl.hidden = false;
+    sleepLineEl.style.setProperty('--p', Math.min(1, Math.max(0, (now - woke) / usual)).toFixed(4));
+    if (now > due) {
+      sleepCalmEl.textContent = 'Babies don’t keep to a clock.';
+      sleepCalmEl.hidden = false;
+    }
+  }
+}
+
+function renderSleepHistory() {
+  sleepHistoryList.innerHTML = '';
+  if (!sleepsLoaded) { sleepHistoryEmpty.hidden = true; return; }
+  const cutoff = rangeCutoff(currentSleepRange);
+  const filtered = latestSleeps.filter(s => s.timestamp >= cutoff);
+  sleepHistoryEmpty.hidden = filtered.length !== 0;
+  sleepHistoryEmpty.textContent = sleepsBlocked ? 'Sleep is not switched on at the server yet.' : 'No sleeps logged in this range.';
+  const groups = new Map();
+  for (const s of filtered) {
+    const key = dayKeyForTimestamp(s.timestamp);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+  const now = Date.now();
+  for (const key of Array.from(groups.keys()).sort((a, b) => b - a)) {
+    const day = groups.get(key);
+    const total = day.reduce((sum, s) => sum + Math.max(0, (s.endedAt ?? now) - s.timestamp), 0);
+    const headerLi = document.createElement('li');
+    headerLi.className = 'day-group-header';
+    headerLi.innerHTML = `<span class="day-group-label">${dayLabelForKey(key)} · ${day.length} ${day.length === 1 ? 'sleep' : 'sleeps'}</span><span class="day-group-total">${durationString(total)}</span>`;
+    sleepHistoryList.appendChild(headerLi);
+    for (const s of day) {
+      const older = latestSleeps[latestSleeps.indexOf(s) + 1];
+      const awake = older && older.endedAt != null && s.timestamp >= older.endedAt ? durationString(s.timestamp - older.endedAt) : '—';
+      const length = s.endedAt == null ? 'Asleep' : durationString(s.endedAt - s.timestamp);
+      const li = document.createElement('li');
+      li.innerHTML = `
+        <span class="history-time-val">${formatClock(s.timestamp)}</span>
+        <span class="history-amount-val breast-val"><b>${length}</b><small>${isNightSleep(s.timestamp) ? 'Night' : 'Nap'}</small></span>
+        <span class="history-gap-val">${awake}</span>
+        <button class="history-delete" title="Delete" aria-label="Delete">✕</button>
+      `;
+      li.addEventListener('click', () => openSleepModal(s));
+      li.querySelector('.history-delete').addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteSleep(s.id);
+      });
+      sleepHistoryList.appendChild(li);
+    }
+  }
+}
+sleepHistoryRange.querySelectorAll('.segment').forEach(seg => {
+  seg.addEventListener('click', () => {
+    currentSleepRange = seg.dataset.range;
+    sleepHistoryRange.querySelectorAll('.segment').forEach(s => s.classList.toggle('active', s === seg));
+    renderSleepHistory();
+  });
+});
+
+const sleepFail = (fallback) => (sleepsBlocked ? 'Sleep is not switched on at the server yet' : fallback);
+async function startSleep() {
+  const code = getHouseholdCode();
+  if (!code) return;
+  inBackground(addDoc(sleepsCollection(code), { timestamp: Date.now() }), sleepFail('Could not save. Check your connection'));
+  showToast('Sleep started');
+}
+async function endSleep(id) {
+  const code = getHouseholdCode();
+  if (!code) return;
+  inBackground(updateDoc(doc(db, 'households', code, 'sleeps', id), { endedAt: Date.now() }), sleepFail('Could not save. Check your connection'));
+  showToast('Sleep saved');
+}
+async function logSleep(start, end) {
+  const code = getHouseholdCode();
+  if (!code) return;
+  inBackground(addDoc(sleepsCollection(code), { timestamp: start, ...(end ? { endedAt: end } : {}) }), sleepFail('Could not save. Check your connection'));
+  showToast('Sleep logged');
+}
+async function updateSleep(id, start, end) {
+  const code = getHouseholdCode();
+  if (!code) return;
+  inBackground(updateDoc(doc(db, 'households', code, 'sleeps', id), { timestamp: start, endedAt: end || deleteField() }), sleepFail('Could not save. Check your connection'));
+  showToast('Sleep updated');
+}
+async function deleteSleep(id) {
+  const code = getHouseholdCode();
+  if (!code) return;
+  const removed = latestSleeps.find(s => s.id === id);
+  inBackground(deleteDoc(doc(db, 'households', code, 'sleeps', id)), 'Could not delete. Check your connection');
+  showToast('Sleep deleted', { label: 'Undo', run: () => restoreDeleted('sleeps', removed) });
+}
+sleepToggleBtn.addEventListener('click', () => {
+  const last = latestSleeps[0];
+  if (last && last.endedAt == null) endSleep(last.id);
+  else startSleep();
+});
+
+function toLocalInput(ts) {
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+let editingSleepRunning = false;
+function readSleepSheet() {
+  const start = sleepStartInput.value ? new Date(sleepStartInput.value).getTime() : NaN;
+  const end = sleepEndInput.value ? new Date(sleepEndInput.value).getTime() : null;
+  const limitTs = Date.now() + 60000;
+  let message = '';
+  let ok = false;
+  if (Number.isNaN(start)) message = 'Choose when they fell asleep.';
+  else if (start > limitTs) message = 'That time has not happened yet.';
+  else if (end == null) { ok = editingSleepRunning; message = editingSleepRunning ? 'Still asleep.' : 'Choose when they woke up.'; }
+  else if (Number.isNaN(end) || end <= start) message = 'Waking up has to be after falling asleep.';
+  else if (end > limitTs) message = 'That time has not happened yet.';
+  else { ok = true; message = `Slept ${durationString(end - start)}`; }
+  return { ok, start, end, message };
+}
+function checkSleepSheet() {
+  const v = readSleepSheet();
+  sleepLenEl.textContent = v.message;
+  sleepConfirm.disabled = !v.ok;
+  return v;
+}
+function openSleepModal(sleep) {
+  editingSleepId = sleep ? sleep.id : null;
+  editingSleepRunning = !!sleep && sleep.endedAt == null;
+  const now = Date.now();
+  const max = toLocalInput(now);
+  sleepStartInput.max = max;
+  sleepEndInput.max = max;
+  sleepStartInput.value = toLocalInput(sleep ? sleep.timestamp : now - 3600000);
+  sleepEndInput.value = sleep ? (sleep.endedAt == null ? '' : toLocalInput(sleep.endedAt)) : toLocalInput(now);
+  sleepModalTitle.lastChild.textContent = sleep ? 'Edit sleep' : 'Log a sleep';
+  sleepConfirm.textContent = sleep ? 'Save' : 'Log sleep';
+  sleepDeleteBtn.hidden = !sleep;
+  checkSleepSheet();
+  sleepModal.hidden = false;
+}
+document.getElementById('btn-log-sleep').addEventListener('click', () => openSleepModal());
+sleepStartInput.addEventListener('input', checkSleepSheet);
+sleepEndInput.addEventListener('input', checkSleepSheet);
+document.getElementById('sleep-cancel').addEventListener('click', () => { sleepModal.hidden = true; editingSleepId = null; });
+sleepDeleteBtn.addEventListener('click', () => {
+  const id = editingSleepId;
+  sleepModal.hidden = true;
+  editingSleepId = null;
+  if (id) deleteSleep(id);
+});
+sleepConfirm.addEventListener('click', () => {
+  const v = checkSleepSheet();
+  if (!v.ok) return;
+  sleepModal.hidden = true;
+  showRangeContaining(v.start, sleepHistoryRange, ['1d', '7d', '14d'], (r) => { currentSleepRange = r; });
+  if (editingSleepId) updateSleep(editingSleepId, v.start, v.end);
+  else logSleep(v.start, v.end);
+  editingSleepId = null;
+  renderSleepHistory();
+});
+
+// Settings: Sleep is off until a household switches it on. Both choices are shared by everyone in the household.
+function applySleepMode() {
+  document.querySelectorAll('#sleep-choice .segment').forEach(b => b.classList.toggle('active', (b.dataset.sleep === 'on') === trackSleep));
+  document.querySelectorAll('#night-choice .segment').forEach(b => b.classList.toggle('active', Number(b.dataset.night) === nightFrom));
+  document.getElementById('night-row').hidden = !trackSleep;
+  document.querySelectorAll('[data-nav="sleep"]').forEach(el => { el.hidden = !trackSleep; });
+  document.querySelector('.tabs-in').classList.toggle('six', trackSleep);
+  document.querySelector('.tiles-row').classList.toggle('four', trackSleep);
+  if (!trackSleep && !sleepScreen.hidden) goTo('home');
+  if (sleepsLoaded) renderSleep();
+}
+document.querySelectorAll('#sleep-choice .segment').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const on = btn.dataset.sleep === 'on';
+    if (on === trackSleep) return;
+    trackSleep = on;
+    applySleepMode();
+    saveProfileFields({ trackSleep });
+  });
+});
+document.querySelectorAll('#night-choice .segment').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const h = Number(btn.dataset.night);
+    if (h === nightFrom) return;
+    nightFrom = h;
+    applySleepMode();
+    saveProfileFields({ nightFrom });
+  });
+});
 
 // A made bottle keeps for 2 hours. Once the baby starts drinking from it, it is good for 1 hour from that moment.
 const BOTTLE_GOOD_FOR_MS = 2 * 60 * 60 * 1000;
@@ -1626,7 +1987,7 @@ async function restoreDeleted(kind, item) {
   if (!code || !item) return;
   const { id, ...data } = item;
   inBackground(setDoc(doc(db, 'households', code, kind, id), data), 'Could not put it back. Check your connection');
-  showToast(kind === 'feeds' ? 'Feed put back' : 'Poo put back');
+  showToast(kind === 'feeds' ? 'Feed put back' : kind === 'sleeps' ? 'Sleep put back' : 'Poo put back');
 }
 async function deletePoo(id) {
   const code = getHouseholdCode();
@@ -2991,9 +3352,16 @@ document.querySelectorAll('[data-delete-close]').forEach((b) => b.addEventListen
 async function deleteHousehold(code, onProgress) {
   const part = (name) => collection(db, 'households', code, name);
   let done = 0;
-  for (const name of ['feeds', 'poos', 'milestones', 'feedback', 'profile', 'bottle']) {
+  for (const name of ['feeds', 'poos', 'sleeps', 'milestones', 'feedback', 'profile', 'bottle']) {
     for (let round = 0; round < 500; round++) {
-      const snap = await withTimeout(getDocs(query(part(name), limit(400))), 20000);
+      let snap;
+      try {
+        snap = await withTimeout(getDocs(query(part(name), limit(400))), 20000);
+      } catch (e) {
+        // The sleeps collection may not be allowed by the server rules yet; there is then nothing in it to delete.
+        if (name === 'sleeps' && e && e.code === 'permission-denied') break;
+        throw e;
+      }
       if (snap.empty) break;
       const batch = writeBatch(db);
       snap.docs.forEach((d) => batch.delete(d.ref));
@@ -3116,7 +3484,7 @@ async function runConnectionCheck() {
     lines[lines.length - 1] = `${label}: ${result} (${((Date.now() - t) / 1000).toFixed(1)}s)`; show();
   };
   const code = getHouseholdCode();
-  lines.push(`Little sips ${inNativeApp ? 'iPhone app' : 'website'}, version 188`);
+  lines.push(`Little sips ${inNativeApp ? 'iPhone app' : 'website'}, version 190`);
   lines.push(`Online: ${navigator.onLine ? 'yes' : 'no'}  Household: ${code ? code.slice(0, 2) + '…' : 'none'}  Feeds on screen: ${latestFeeds.length}`);
   await step('Local storage', async () => { localStorage.setItem('babyfeed_check', '1'); return localStorage.getItem('babyfeed_check') === '1' ? 'ok' : 'not saved'; });
   await step(`Phone database${window.realIndexedDB ? ' (not used by the app)' : ''}`, () => indexedDbAnswers(3000));
@@ -3759,14 +4127,20 @@ function setBackupStatus(text) {
 }
 async function prepareBackup(code) {
   const data = { app: "Little sips", exportedAt: new Date().toISOString(), household: code, collections: {} };
-  for (const name of ['feeds', 'poos', 'milestones', 'feedback', 'profile', 'bottle']) {
-    const snap = await getDocs(collection(db, 'households', code, name));
+  for (const name of ['feeds', 'poos', 'sleeps', 'milestones', 'feedback', 'profile', 'bottle']) {
+    let snap;
+    try {
+      snap = await getDocs(collection(db, 'households', code, name));
+    } catch (e) {
+      if (name === 'sleeps' && e && e.code === 'permission-denied') { data.collections[name] = []; continue; }
+      throw e;
+    }
     data.collections[name] = snap.docs.map(d => ({ id: d.id, ...d.data() }));
   }
   const day = new Date().toISOString().slice(0, 10);
   const file = new File([JSON.stringify(data)], `little-sips-backup-${day}.json`, { type: 'application/json' });
   const photos = data.collections.milestones.filter(m => m.photoDataUrl).length;
-  return { file, summary: `${data.collections.feeds.length} feeds, ${data.collections.poos.length} poos, ${photos} photos` };
+  return { file, summary: `${data.collections.feeds.length} feeds, ${data.collections.poos.length} poos${data.collections.sleeps.length ? `, ${data.collections.sleeps.length} sleeps` : ''}, ${photos} photos` };
 }
 async function saveBackup() {
   const file = backupFile;
@@ -3810,7 +4184,7 @@ backupBtn.addEventListener('click', async () => {
   }
 });
 renderHeaderDate();
-setInterval(() => { renderHeaderDate(); renderSinceLastFeed(); renderNextFeed(); renderTodayTotal(); renderSinceLastPoo(); renderPooStats(); renderProfileAge(); renderBottleStatus(); }, 15000);
+setInterval(() => { renderHeaderDate(); renderSinceLastFeed(); renderNextFeed(); renderTodayTotal(); renderSinceLastPoo(); renderPooStats(); if (sleepsLoaded) renderSleep(); renderProfileAge(); renderBottleStatus(); }, 15000);
 
 renderTrends();
 applyBottleBrand();
@@ -3829,7 +4203,7 @@ if (existingCode) {
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('sw.js?v=188').catch(() => {});
+    navigator.serviceWorker.register('sw.js?v=190').catch(() => {});
   });
 }
 

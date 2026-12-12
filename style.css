@@ -55,6 +55,7 @@ h1, h2, h3 { margin: 0; }
 .s-feed { --sec: var(--feed); --sec-ink: var(--feed-ink); --sec-tint: var(--feed-tint); --sec-soft: var(--feed-soft); --on-sec: var(--on-feed); --glass-sec: var(--glass-feed); --track-sec: var(--track-feed); --ring-sec: var(--ring-feed); --pill-ink: var(--pill-ink-feed, var(--sec)); }
 .s-nappy { --sec: var(--nappy); --sec-ink: var(--nappy-ink); --sec-tint: var(--nappy-tint); --sec-soft: var(--nappy-soft); }
 .s-mile { --sec: var(--mile); --sec-ink: var(--mile-ink); --sec-tint: var(--mile-tint); --sec-soft: var(--mile-soft); }
+.s-sleep { --sec: var(--sleep); --sec-ink: var(--sleep-ink); --sec-tint: var(--sleep-tint); --sec-soft: var(--sleep-soft); }
 .s-trend { --sec: var(--trend); --sec-ink: var(--trend-ink); --sec-tint: var(--trend-tint); --sec-soft: var(--trend-soft); }
 
 .screen { min-height: 100vh; }
@@ -488,7 +489,7 @@ textarea.field-input { padding: 12px 14px; }
 .tile:active .disc { transform: scale(.96); }
 .disc { width: 84px; height: 84px; border-radius: 50%; display: grid; place-items: center; color: #fff; transition: transform .15s ease; }
 .disc .ico { width: 32px; height: 32px; stroke-width: 1.8; }
-.c-feed { background: var(--feed); color: var(--on-feed); } .c-nap { background: var(--nappy); } .c-mile { background: var(--mile); } .c-trend { background: var(--trend); }
+.c-feed { background: var(--feed); color: var(--on-feed); } .c-nap { background: var(--nappy); } .c-mile { background: var(--mile); } .c-trend { background: var(--trend); } .c-sleep { background: var(--sleep); }
 .home-foot { margin-top: auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 22px; font-size: .9375rem; font-weight: 700; color: var(--muted); }
 .home-foot button { min-height: 44px; }
 @media (prefers-reduced-motion: reduce) { .disc { transition: none; } }
@@ -745,6 +746,8 @@ a.text-link-btn { color: var(--muted); }
 
 /* ---- Profile (the baby) and Settings (the app) ---- */
 :root { --gold: #a87a2c; --gold-tint: #fbf1dc; }
+:root { --sleep: #34508e; --sleep-ink: #2f4885; --sleep-tint: #e7ecf8; --sleep-soft: #c3d0ee; }
+@media (prefers-color-scheme: dark) { :root { --sleep: #2c4580; --sleep-ink: #a9bff0; --sleep-tint: #182036; --sleep-soft: #30416e; } }
 @media (prefers-color-scheme: dark) { :root { --gold: #e2bd72; --gold-tint: #33290f; } }
 
 .lt-btns { display: flex; gap: 8px; }
@@ -919,3 +922,21 @@ body.feed-blue { --feed: #a9d3f2; --feed-ink: #25628f; --feed-tint: #eaf4fd; --f
 .welcome-consent { margin: 2px 0 0; text-align: center; font-size: .8125rem; font-weight: 600; line-height: 1.45; color: var(--muted); }
 .welcome-consent a { color: var(--ink); text-decoration: underline; }
 .welcome-links { margin: 4px 0 0; text-align: center; font-size: .875rem; font-weight: 700; color: var(--muted); } .welcome-links a { color: var(--muted); }
+
+/* Sleep: the tab bar and Today tiles grow by one when it is switched on in Settings. */
+.tabs-in.six { grid-template-columns: repeat(6, 1fr); }
+.tabs-in.six .tab { font-size: .6875rem; }
+.tiles-row.four { grid-template-columns: repeat(4, 1fr); }
+.tiles-row.four .tile { font-size: .8125rem; }
+.tiles-row.four .disc { width: min(66px, 12vh); height: min(66px, 12vh); }
+.sleep-moon { position: absolute; right: -8px; top: -10px; width: 116px; height: 116px; opacity: .9; pointer-events: none; }
+#sleep-hero .hero-n.is-empty { font-size: 1.75rem; }
+.go-sleep { background: var(--sleep); color: #fff; }
+.go-sleep:disabled { background: var(--fill); color: var(--muted); }
+#sleep-modal .fsel { width: 100%; min-height: 48px; margin-bottom: 12px; }
+#sleep-modal .fsel:focus { border-color: var(--sleep); }
+#sleep-modal .ptitle-ico { background: var(--sleep); }
+#sleep-modal .top h2 { display: flex; align-items: center; gap: 10px; }
+#btn-log-sleep { white-space: nowrap; padding: 0 12px; }
+#sleep-modal .muted { margin: 2px 2px 14px; min-height: 1.4em; }
+#sleep-delete { display: block; margin: 12px auto 0; color: var(--muted); }
